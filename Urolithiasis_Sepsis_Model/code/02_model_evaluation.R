@@ -19,12 +19,21 @@ test_data  <- read.csv("test_data.csv")
 
 time_points <- c(1, 3, 7, 14)
 
-categorical_vars <- names(test_data)[sapply(test_data, function(x) is.factor(x) || is.character(x) || length(unique(na.omit(x))) <= 2)]
-categorical_vars <- setdiff(categorical_vars, c("event", "time", "pred_risk"))
+factor_levels <- attr(cox_model, "factor_levels")
+categorical_vars <- names(factor_levels)
+std_params <- attr(cox_model, "std_params")
+if (is.null(std_params) || is.null(factor_levels)) stop("Training preprocessing parameters are missing from cox_model.rds.")
 
-train_data <- train_data %>% mutate(across(all_of(categorical_vars), as.factor))
-val_data   <- val_data   %>% mutate(across(all_of(categorical_vars), as.factor))
-test_data  <- test_data  %>% mutate(across(all_of(categorical_vars), as.factor))
+for (var in categorical_vars) {
+  train_data[[var]] <- factor(train_data[[var]], levels = factor_levels[[var]])
+  val_data[[var]]   <- factor(val_data[[var]],   levels = factor_levels[[var]])
+  test_data[[var]]  <- factor(test_data[[var]],  levels = factor_levels[[var]])
+}
+for (var in names(std_params)) {
+  train_data[[var]] <- (train_data[[var]] - std_params[[var]][1]) / std_params[[var]][2]
+  val_data[[var]]   <- (val_data[[var]]   - std_params[[var]][1]) / std_params[[var]][2]
+  test_data[[var]]  <- (test_data[[var]]  - std_params[[var]][1]) / std_params[[var]][2]
+}
 
 train_data$pred_risk <- predict(cox_model, newdata = train_data, type = "risk")
 val_data$pred_risk   <- predict(cox_model, newdata = val_data,   type = "risk")

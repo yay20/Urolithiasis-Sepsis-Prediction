@@ -20,6 +20,19 @@ test_data  <- read.csv("test_data.csv")
 
 eval_horizons <- c(1, 3, 7, 14)
 
+factor_levels <- attr(cox_model, "factor_levels")
+categorical_vars <- names(factor_levels)
+std_params <- attr(cox_model, "std_params")
+if (is.null(std_params) || is.null(factor_levels)) stop("Training preprocessing parameters are missing from cox_model.rds.")
+for (var in categorical_vars) {
+  train_data[[var]] <- factor(train_data[[var]], levels = factor_levels[[var]])
+  test_data[[var]]  <- factor(test_data[[var]],  levels = factor_levels[[var]])
+}
+for (var in names(std_params)) {
+  train_data[[var]] <- (train_data[[var]] - std_params[[var]][1]) / std_params[[var]][2]
+  test_data[[var]]  <- (test_data[[var]]  - std_params[[var]][1]) / std_params[[var]][2]
+}
+
 train_data$lp <- predict(cox_model, newdata = train_data, type = "lp")
 test_data$lp  <- predict(cox_model, newdata = test_data,  type = "lp")
 
@@ -28,11 +41,11 @@ test_data$lp  <- predict(cox_model, newdata = test_data,  type = "lp")
 # ------------------------------------------------------------------------------
 roc_train <- timeROC(
   T = train_data$time, delta = train_data$event, marker = train_data$lp,
-  cause = 1, times = 7, weighting = "marginal", ROC = FALSE, iid = FALSE
+  cause = 1, times = 7, weighting = "marginal", ROC = TRUE, iid = FALSE
 )
 
 opt_idx    <- which.max(roc_train$TP[, 1] - roc_train$FP[, 1])
-cutoff_val <- roc_train$cumulative_stats[opt_idx]
+cutoff_val <- roc_train$thresholds[opt_idx]
 
 train_data$risk_group <- factor(ifelse(train_data$lp > cutoff_val, "High risk", "Low risk"), levels = c("Low risk", "High risk"))
 test_data$risk_group  <- factor(ifelse(test_data$lp > cutoff_val, "High risk", "Low risk"), levels = c("Low risk", "High risk"))
@@ -96,7 +109,7 @@ calc_s0 <- function(model_obj, t) {
 for (h in eval_horizons) {
   s0_h <- calc_s0(cox_model, h)
   risk_col <- paste0("risk_", h, "d")
-  test_data[[risk_col]] <- 1 - s0_h^exp(test_data$lp - mean(train_data$lp))
+  test_data[[risk_col]] <- 1 - s0_h^exp(test_data$lp)
   
   dca_res <- dca(
     as.formula(paste("Surv(time, event) ~", risk_col)),

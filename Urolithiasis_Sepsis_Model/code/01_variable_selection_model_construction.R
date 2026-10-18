@@ -18,11 +18,20 @@
     mutate(across(all_of(categorical_vars), as.factor))
   
   df <- df[df$time > 0, ]
+  df_clinical <- df
+  predictor_vars <- setdiff(names(df), c("time", "event"))
+  continuous_vars <- setdiff(predictor_vars, categorical_vars)
+  std_params <- lapply(df[continuous_vars], function(x) c(mean = mean(x), sd = sd(x)))
+  if (any(vapply(std_params, function(p) !is.finite(p[2]) || p[2] <= 0, logical(1)))) {
+    stop("A continuous predictor has zero or undefined training SD.")
+  }
+  for (var in continuous_vars) {
+    df[[var]] <- (df[[var]] - std_params[[var]][1]) / std_params[[var]][2]
+  }
   
   # ------------------------------------------------------------------------------
   # 2. Variable Selection via Regularized Elastic Net
   # ------------------------------------------------------------------------------
-  predictor_vars <- setdiff(names(df), c("time", "event"))
   x <- data.matrix(df[, predictor_vars])
   y <- Surv(df$time, df$event)
   
@@ -58,6 +67,8 @@
   # ------------------------------------------------------------------------------
   dd <- datadist(df); options(datadist = "dd")
   cox_model <- cph(cox_formula, data = df, x = TRUE, y = TRUE, surv = TRUE)
+  attr(cox_model, "std_params") <- std_params
+  attr(cox_model, "factor_levels") <- lapply(df[categorical_vars], levels)
   
   saveRDS(cox_model, "cox_model.rds")
   
@@ -65,7 +76,6 @@
   # 5. Predictor Risk Quantification Across Quartiles
   # ------------------------------------------------------------------------------
   term_labels <- attr(cox_model$terms, "term.labels")
-  pvars       <- as.list(attr(cox_model$terms, "predvars"))
   
   calc_rcs_basis <- function(x, k) {
     t1 <- k[1]; t4 <- k[4]; t5 <- k[5]
@@ -90,18 +100,13 @@
     if (grepl("^rcs\\(", term)) {
       var_name <- gsub("^rcs\\(([^,]+),.*$", "\\1", term)
       
-      knots <- NULL
-      for (p in pvars) {
-        call_str <- paste(deparse(p), collapse = "")
-        if (grepl(paste0("^rcs\\(", var_name), call_str)) {
-          knots <- eval(p[[3]])
-          break
-        }
-      }
+      knots <- cox_model$Design$parms[[var_name]]
       
       x_seq      <- seq(knots[1], knots[5], length.out = 200)
       basis      <- calc_rcs_basis(x_seq, knots)
-      ref_basis  <- calc_rcs_basis(knots[3], knots)
+      clinical_pts <- as.numeric(quantile(df_clinical[[var_name]], c(0.25, 0.50, 0.75), type = 7))
+      pts        <- (clinical_pts - std_params[[var_name]][1]) / std_params[[var_name]][2]
+      ref_basis  <- calc_rcs_basis(pts[2], knots)
       basis_diff <- sweep(basis, 2, ref_basis, "-")
       
       log_hr  <- basis_diff %*% betas
@@ -109,20 +114,18 @@
       hr_raw  <- exp(log_hr)
       
       curve_records[[var_name]] <- data.frame(
-        Value    = x_seq,
+        Value    = x_seq * std_params[[var_name]][2] + std_params[[var_name]][1],
         HR       = hr_raw,
         Lower    = exp(log_hr - 1.96 * se_log),
-        Upper    = pmin(exp(log_hr + 1.96 * se_log), pmax(hr_raw * 3, 10)),
+        Upper    = exp(log_hr + 1.96 * se_log),
         Variable = var_name
       )
-      
-      q25_val <- knots[1] + (knots[2] - knots[1]) * (25 - 5) / (27.5 - 5)
-      q75_val <- knots[4] + (knots[5] - knots[4]) * (75 - 72.5) / (95 - 72.5)
-      pts     <- c(q25_val, knots[3], q75_val)
       
       pts_diff <- sweep(calc_rcs_basis(pts, knots), 2, ref_basis, "-")
       pts_log  <- pts_diff %*% betas
       pts_se   <- sqrt(rowSums((pts_diff %*% sub_var) * pts_diff))
+      hr_ci    <- sprintf("%.3f (%.3f-%.3f)", exp(pts_log), exp(pts_log - 1.96 * pts_se), exp(pts_log + 1.96 * pts_se))
+      hr_ci[2] <- "Reference"
       
       wald_stat <- as.numeric(t(betas) %*% solve(sub_var) %*% betas)
       p_val     <- 1 - pchisq(wald_stat, df = length(betas))
@@ -131,8 +134,8 @@
       table_records[[var_name]] <- data.frame(
         Variable = var_name,
         Quartile = c("25th", "50th", "75th"),
-        Value    = sprintf("%.2f", pts),
-        HR_95CI  = sprintf("%.3f (%.3f-%.3f)", exp(pts_log), exp(pts_log - 1.96 * pts_se), exp(pts_log + 1.96 * pts_se)),
+        Value    = sprintf("%.2f", clinical_pts),
+        HR_95CI  = hr_ci,
         P_value  = c(p_str, "", ""),
         stringsAsFactors = FALSE
       )
