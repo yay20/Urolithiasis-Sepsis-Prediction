@@ -3,7 +3,7 @@ library(survival)
 library(rms)
 
 # 1. Load Model
-risk_engine <- readRDS("clean_model_for_public.rds")
+risk_engine <- readRDS("risk_model.rds")
 model <- risk_engine$model_obj
 std_params <- risk_engine$std_params
 base_s0 <- risk_engine$base_s0
@@ -18,13 +18,13 @@ new_patient <- data.frame(
 )
 new_patient$NLR <- new_patient$gran1_value / new_patient$lymph1_value
 
-# 3. Standardization & Clamping
+# 3. Standardization
 std_patient <- new_patient
 for(var in names(std_params)) {
   if(var %in% names(std_patient)) {
     p <- std_params[[var]]
     z <- (new_patient[[var]] - p[1]) / p[2]
-    std_patient[[var]] <- max(min(z, 3.0), -3.0) # Clamp [-3, 3]
+    std_patient[[var]] <- z
   }
 }
 
@@ -38,14 +38,8 @@ for (n in names(std_patient)) {
 # 5. Predict
 lp_patient <- predict(model, newdata = std_patient, type = "lp")
 
-# Calculate Reference LP (Z=0)
-ref_df <- std_patient
-for(var in names(std_params)) ref_df[[var]] <- 0
-lp_ref <- predict(model, newdata = ref_df, type = "lp")
-
 # Calculate Risk
-hr <- exp(lp_patient - lp_ref)
-risk_14d <- 1 - base_s0^hr
+risk_14d <- 1 - base_s0^exp(lp_patient)
 
 cat(sprintf("Predicted 14-Day Sepsis Risk: %.1f%%\n", risk_14d * 100))
 
